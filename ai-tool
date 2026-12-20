@@ -6,7 +6,7 @@
 #
 # Author:      Angel <angel@zbk>
 # License:     MIT
-# Version:     1.0.0
+# Version:     1.1.0
 # Repository:  https://github.com/angelgnzlz/ai-tool
 #
 set -euo pipefail
@@ -15,7 +15,7 @@ set -euo pipefail
 # Constants
 # ---------------------------------------------------------------------------
 readonly SCRIPT_NAME="$(basename "${0}")"
-readonly SCRIPT_VERSION="1.0.0"
+readonly SCRIPT_VERSION="1.1.0"
 
 readonly APP_DIR="${HOME}/.local/bin"
 readonly ICON_DIR="${HOME}/.local/share/icons"
@@ -25,6 +25,7 @@ readonly REPO_OWNER="angelgnzlz"
 readonly REPO_NAME="ai-tool"
 readonly GITHUB_API="https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}"
 readonly GITHUB_RAW="https://raw.githubusercontent.com/${REPO_OWNER}/${REPO_NAME}"
+readonly GITHUB_DOWNLOAD="https://github.com/${REPO_OWNER}/${REPO_NAME}/releases/download"
 
 # Colors (only when stdout is a terminal)
 if [ -t 1 ]; then
@@ -45,6 +46,11 @@ ok()    { printf "${C_GREEN}==>${C_RESET} %s\n" "$*"; }
 warn()  { printf "${C_YELLOW}Warning:${C_RESET} %s\n" "$*" >&2; }
 error() { printf "${C_RED}Error:${C_RESET} %s\n" "$*" >&2; }
 die()   { error "$*"; exit 1; }
+
+# Prints the changelog section for the newest version in a CHANGELOG.md file.
+print_latest_changelog() {
+    awk 'BEGIN{s=0} /^## /{if(s) exit; s=1} s{print}' "$1"
+}
 
 # ---------------------------------------------------------------------------
 # Help
@@ -77,8 +83,8 @@ OPTIONS
   -l, --list
         List AppImages installed with this tool.
   -U, --update
-        Check for a newer release on GitHub, verify its checksum and update
-        the script in place. Requires curl and sha256sum.
+        Check for a newer release on GitHub, show its changelog, verify its
+        checksum and update the script in place. Requires curl and sha256sum.
   -h, --help
         Show this help and exit.
   -V, --version
@@ -120,6 +126,15 @@ DEPENDENCIES
   - FUSE (libfuse2 on Debian/Ubuntu) for running AppImages
   - update-desktop-database (optional, recommended)
   - curl and sha256sum (only required for --update)
+
+DISTRO DETECTION
+  On install, ${SCRIPT_NAME} detects the running distribution from
+  /etc/os-release. If FUSE is missing, it offers to install the right
+  package with the distro's package manager:
+    - Arch / Omarchy   : sudo pacman -S --needed fuse2
+    - Debian / Ubuntu  : sudo apt install -y libfuse2
+    - Fedora / RHEL    : sudo dnf install -y fuse fuse-libs
+    - openSUSE         : sudo zypper install -y libfuse2
 EOF
 }
 
@@ -129,6 +144,75 @@ EOF
 check_dependencies() {
     command -v update-desktop-database >/dev/null 2>&1 \
         || warn "update-desktop-database not found; the menu may not refresh immediately."
+}
+
+# ---------------------------------------------------------------------------
+# Distro detection
+# ---------------------------------------------------------------------------
+# Populates DISTRO_ID, DISTRO_LIKE and DISTRO_NAME from /etc/os-release.
+detect_distro() {
+    DISTRO_ID=""; DISTRO_LIKE=""; DISTRO_NAME=""
+    if [ -r /etc/os-release ]; then
+        # Source in a subshell so its variables don't leak into this script.
+        DISTRO_ID="$( (. /etc/os-release && printf '%s' "${ID:-}") 2>/dev/null || true )"
+        DISTRO_LIKE="$( (. /etc/os-release && printf '%s' "${ID_LIKE:-}") 2>/dev/null || true )"
+        DISTRO_NAME="$( (. /etc/os-release && printf '%s' "${PRETTY_NAME:-}") 2>/dev/null || true )"
+    fi
+    [ -n "${DISTRO_ID}" ] || DISTRO_ID="unknown"
+    [ -n "${DISTRO_NAME}" ] || DISTRO_NAME="${DISTRO_ID}"
+}
+
+# ---------------------------------------------------------------------------
+# FUSE package per distro
+# ---------------------------------------------------------------------------
+# Prints the command that installs FUSE on this distro, or nothing if unknown.
+fuse_install_cmd() {
+    local id="${DISTRO_ID:-}" like="${DISTRO_LIKE:-}"
+    case "${id}" in
+        omarchy|arch|manjaro|endeavouros|garuda|cachyos)
+            echo "sudo pacman -S --needed fuse2"; return 0 ;;
+        debian|ubuntu|linuxmint|pop|elementary|zorin)
+            echo "sudo apt install -y libfuse2"; return 0 ;;
+        fedora|rhel|centos|rocky|almalinux)
+            echo "sudo dnf install -y fuse fuse-libs"; return 0 ;;
+        opensuse*|sles|sled)
+            echo "sudo zypper install -y libfuse2"; return 0 ;;
+    esac
+    case "${like}" in
+        *arch*)          echo "sudo pacman -S --needed fuse2" ;;
+        *debian*|*ubuntu*) echo "sudo apt install -y libfuse2" ;;
+        *fedora*|*rhel*) echo "sudo dnf install -y fuse fuse-libs" ;;
+        *)               echo "" ;;
+    esac
+}
+
+# Detects the distro, explains the FUSE problem and offers to install the
+# correct package. Returns 0 if FUSE was installed, 1 otherwise.
+ensure_fuse() {
+    local install_cmd answer
+    install_cmd=$(fuse_install_cmd)
+    if [ -z "${install_cmd}" ]; then
+        warn "Could not extract the AppImage. FUSE is probably missing or not configured."
+        warn "  Install the FUSE package for your distribution, then retry."
+        return 1
+    fi
+
+    warn "Could not extract the AppImage. FUSE is probably missing."
+    info "Detected distribution: ${DISTRO_NAME} (${DISTRO_ID})"
+    printf "Install FUSE with '%s'? [y/N] " "${install_cmd}"
+    read -r answer
+    case "${answer}" in
+        [yY]|[yY][eE][sS]) ;;
+        *) return 1 ;;
+    esac
+
+    # install_cmd is a fixed constant from our own mapping, safe to word-split.
+    if ! ${install_cmd}; then
+        error "FUSE installation failed. Run it manually: ${install_cmd}"
+        return 1
+    fi
+    ok "FUSE installed."
+    return 0
 }
 
 # ---------------------------------------------------------------------------
@@ -142,14 +226,20 @@ check_appimage_dependencies() {
     tmp_dir=$(mktemp -d)
 
     # Extraction exercises FUSE (or the fallback extractor) and confirms the
-    # AppImage is readable.
+    # AppImage is readable. On failure FUSE is the usual culprit: offer to
+    # install it with the distro's package manager, then retry once.
     if ! ( cd "${tmp_dir}" && "${appimage}" --appimage-extract >/dev/null 2>&1 ); then
-        warn "Could not extract the AppImage. FUSE is probably missing or not configured."
-        warn "  Debian/Ubuntu : sudo apt install libfuse2"
-        warn "  Fedora        : sudo dnf install fuse fuse-libs"
-        warn "  Arch          : sudo pacman -S fuse2"
-        rm -rf "${tmp_dir}"
-        return 1
+        if ensure_fuse; then
+            rm -rf "${tmp_dir}/squashfs-root"
+            if ! ( cd "${tmp_dir}" && "${appimage}" --appimage-extract >/dev/null 2>&1 ); then
+                warn "The AppImage still cannot be extracted after installing FUSE."
+                rm -rf "${tmp_dir}"
+                return 1
+            fi
+        else
+            rm -rf "${tmp_dir}"
+            return 1
+        fi
     fi
 
     # Locate the main executable inside the extracted tree.
@@ -257,35 +347,90 @@ uninstall_app() {
     local target="${1:-}"
     [ -n "${target}" ] || die "missing ID or name to uninstall. Use '${SCRIPT_NAME} --help'."
 
-    local desktop_file appimage icon
+    local desktop_file appimage icon app_id
     if ! desktop_file=$(find_desktop_file "${target}"); then
         die "'${target}' not found. Use '${SCRIPT_NAME} --list' to see installed AppImages."
     fi
 
+    app_id=$(basename "${desktop_file}" .desktop)
     appimage=$(grep -m1 '^Exec=' "${desktop_file}" | cut -d= -f2- | awk '{print $1}')
     icon=$(grep -m1 '^Icon=' "${desktop_file}" | cut -d= -f2-)
 
-    info "Uninstalling: $(basename "${desktop_file}" .desktop)"
+    info "Uninstalling: ${app_id}"
     [ -n "${appimage}" ] && [ -f "${appimage}" ] && { rm -f "${appimage}"; echo "    Removed: ${appimage}"; }
+    # Legacy installs stored the icon as an absolute path; newer ones use the
+    # hicolor theme (icon name), removed below.
     [ -n "${icon}" ] && [ -f "${icon}" ] && { rm -f "${icon}"; echo "    Removed: ${icon}"; }
+    find "${ICON_DIR}/hicolor" -type f -path "*/apps/${app_id}.*" -delete 2>/dev/null || true
     rm -f "${desktop_file}"; echo "    Removed: ${desktop_file}"
 
-    command -v update-desktop-database >/dev/null 2>&1 \
-        && update-desktop-database "${DESKTOP_DIR}" >/dev/null 2>&1 || true
+    refresh_menus
 
     ok "Uninstall complete."
 }
 
 # ---------------------------------------------------------------------------
+# Icon theme installation
+# ---------------------------------------------------------------------------
+# Prints "<width> <height>" for a PNG file, empty if it cannot be parsed.
+png_size() {
+    local file="$1" hex w h
+    [ -r "${file}" ] || return 0
+    hex=$(od -An -tx1 -N24 "${file}" 2>/dev/null | tr -d ' \n') || return 0
+    [ "${#hex}" -eq 48 ] || return 0
+    w=$((16#${hex:32:8}))
+    h=$((16#${hex:40:8}))
+    [ "${w}" -gt 0 ] && [ "${h}" -gt 0 ] && echo "${w} ${h}"
+    return 0
+}
+
+# Copies an icon into the hicolor theme hierarchy so icon-theme-aware desktops
+# (GNOME, KDE, XFCE, ...) resolve it by name. Prints the icon name to use.
+install_icon() {
+    local src="$1" app_id="$2" ext themedir w h
+    ext=$(echo "${src##*.}" | tr '[:upper:]' '[:lower:]')
+    case "${ext}" in
+        svg) themedir="scalable" ;;
+        png)
+            read -r w h < <(png_size "${src}") || true
+            themedir="${w:-48}x${h:-48}" ;;
+        *) themedir="scalable" ;;  # shortcut: xpm/ico land in scalable, rarely used
+    esac
+    mkdir -p "${ICON_DIR}/hicolor/${themedir}/apps"
+    cp "${src}" "${ICON_DIR}/hicolor/${themedir}/apps/${app_id}.${ext}"
+    echo "${app_id}"
+}
+
+# ---------------------------------------------------------------------------
+# Refresh the application menu and icon cache for the running desktop
+# ---------------------------------------------------------------------------
+refresh_menus() {
+    # update-desktop-database: GNOME, XFCE, MATE, Cinnamon, ...
+    command -v update-desktop-database >/dev/null 2>&1 \
+        && update-desktop-database "${DESKTOP_DIR}" >/dev/null 2>&1 || true
+    # gtk-update-icon-cache: rebuild the hicolor icon index (GNOME/KDE lookups)
+    command -v gtk-update-icon-cache >/dev/null 2>&1 \
+        && gtk-update-icon-cache -f "${ICON_DIR}/hicolor" >/dev/null 2>&1 || true
+    # kbuildsycoca: KDE Plasma menu cache
+    if command -v kbuildsycoca6 >/dev/null 2>&1; then
+        kbuildsycoca6 >/dev/null 2>&1 || true
+    elif command -v kbuildsycoca5 >/dev/null 2>&1; then
+        kbuildsycoca5 >/dev/null 2>&1 || true
+    fi
+}
+
+# ---------------------------------------------------------------------------
 # Extract icon and bundled .desktop metadata from the AppImage
 # ---------------------------------------------------------------------------
-# Sets two global variables:
-#   EXTRACTED_ICON     path to the copied icon (or a generic fallback)
-#   EXTRACTED_WMCLASS  value of StartupWMClass from the bundled .desktop, or empty
+# Sets three global variables:
+#   EXTRACTED_ICON        icon name installed into the hicolor theme
+#   EXTRACTED_WMCLASS     value of StartupWMClass from the bundled .desktop
+#   EXTRACTED_CATEGORIES  value of Categories from the bundled .desktop
 extract_metadata() {
     local appimage="$1" app_id="$2" filename="$3"
     EXTRACTED_ICON=""
     EXTRACTED_WMCLASS=""
+    EXTRACTED_CATEGORIES=""
 
     local tmp_dir
     tmp_dir=$(mktemp -d)
@@ -306,17 +451,17 @@ extract_metadata() {
         fi
 
         if [ -n "${icon_found}" ]; then
-            local ext="${icon_found##*.}"
-            EXTRACTED_ICON="${ICON_DIR}/${app_id}.${ext}"
-            cp "${icon_found}" "${EXTRACTED_ICON}"
+            EXTRACTED_ICON=$(install_icon "${icon_found}" "${app_id}")
         fi
 
-        # --- StartupWMClass from the bundled .desktop ---
+        # --- StartupWMClass and Categories from the bundled .desktop ---
         local bundled_desktop=""
         bundled_desktop=$(find "${squash}" -maxdepth 2 -name "*.desktop" -type f 2>/dev/null | head -n 1 || true)
         if [ -n "${bundled_desktop}" ]; then
             EXTRACTED_WMCLASS=$(grep -m1 '^StartupWMClass=' "${bundled_desktop}" \
                 | cut -d= -f2- | tr -d '[:space:]' || true)
+            EXTRACTED_CATEGORIES=$(grep -m1 '^Categories=' "${bundled_desktop}" \
+                | cut -d= -f2- | tr -d '\r' || true)
         fi
     fi
 
@@ -338,11 +483,12 @@ install_app() {
 
     local filename clean_name app_name app_id
     filename=$(basename "${appimage_path}" .AppImage)
-    clean_name=$(echo "${filename}" | sed -E 's/[-_][0-9]+\.[0-9]+.*$//; s/[-_]arm64$//; s/[-_]x86_64$//')
+    clean_name=$(echo "${filename}" | sed -E 's/[-_][0-9]+\.[0-9]+.*$//; s/[-_](arm64|aarch64)$//; s/[-_]x86_64$//')
     app_name="${custom_name:-${clean_name}}"
     app_id=$(echo "${app_name}" | tr '[:upper:]' '[:lower:]' | tr ' ' '-')
 
     info "Installing: ${app_name} (${app_id})"
+    info "System: ${DISTRO_NAME} (${DISTRO_ID}), $(uname -m)"
 
     # --- Dependency checks ---
     info "Checking AppImage runtime dependencies..."
@@ -374,7 +520,9 @@ install_app() {
 
     extract_metadata "${target_appimage}" "${app_id}" "${filename}"
     local target_icon="${EXTRACTED_ICON}"
+    local target_categories="${EXTRACTED_CATEGORIES:-Utility;}"
     echo "    Icon: ${target_icon}"
+    echo "    Categories: ${target_categories}"
 
     # Determine StartupWMClass: explicit > bundled .desktop > app name
     local wm_class
@@ -398,15 +546,14 @@ Comment=${app_name} (AppImage)
 Exec=${target_appimage} %U
 Icon=${target_icon}
 Terminal=false
-Categories=Utility;
+Categories=${target_categories}
 StartupNotify=true
 StartupWMClass=${wm_class}
 EOF
     chmod +x "${desktop_file}"
     echo "    Menu entry: ${desktop_file}"
 
-    command -v update-desktop-database >/dev/null 2>&1 \
-        && update-desktop-database "${DESKTOP_DIR}" >/dev/null 2>&1 || true
+    refresh_menus
 
     ok "${app_name} installed successfully."
     [ -n "${detected_version}" ] && echo "    Version: ${detected_version}"
@@ -440,6 +587,17 @@ update_app() {
     fi
 
     info "New version available: ${latest_version} (current: ${current_version})"
+
+    # Show the changelog so the user can decide before downloading anything.
+    local tmp_dir changelog_file
+    tmp_dir=$(mktemp -d)
+    trap 'rm -rf "${tmp_dir}"' RETURN
+    changelog_file="${tmp_dir}/CHANGELOG.md"
+    if curl -fsSL "${GITHUB_RAW}/${latest_tag}/CHANGELOG.md" -o "${changelog_file}" 2>/dev/null; then
+        echo "    Changelog:"
+        print_latest_changelog "${changelog_file}" | sed 's/^/    /'
+    fi
+
     printf "Do you want to update? [y/N] "
     local answer
     read -r answer
@@ -448,17 +606,13 @@ update_app() {
         *) info "Update cancelled."; return 0 ;;
     esac
 
-    local tmp_dir
-    tmp_dir=$(mktemp -d)
-    trap 'rm -rf "${tmp_dir}"' RETURN
-
     local new_script="${tmp_dir}/ai-tool"
     local sums_file="${tmp_dir}/SHA256SUMS"
 
     info "Downloading ai-tool ${latest_version}..."
-    curl -fsSL "${GITHUB_RAW}/${latest_tag}/ai-tool" -o "${new_script}" \
+    curl -fsSL "${GITHUB_DOWNLOAD}/${latest_tag}/ai-tool" -o "${new_script}" \
         || die "failed to download the new script."
-    curl -fsSL "${GITHUB_RAW}/${latest_tag}/SHA256SUMS" -o "${sums_file}" \
+    curl -fsSL "${GITHUB_DOWNLOAD}/${latest_tag}/SHA256SUMS" -o "${sums_file}" \
         || die "failed to download SHA256SUMS."
 
     info "Verifying checksum..."
@@ -489,6 +643,7 @@ update_app() {
 # Entry point
 # ---------------------------------------------------------------------------
 main() {
+    detect_distro
     check_dependencies
 
     [ $# -ge 1 ] || { show_help; exit 1; }

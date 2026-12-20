@@ -1,3 +1,29 @@
+## v1.1.0
+
+Detects the running distribution and installs FUSE with the right package
+manager when it is missing.
+
+## Changes
+
+- Detect the distribution from `/etc/os-release` (`ID`, `ID_LIKE`,
+  `PRETTY_NAME`) at startup.
+- When an AppImage cannot be extracted because FUSE is missing, offer to
+  install the correct package for the detected distro (with confirmation and
+  `sudo`): `fuse2` on Arch/Omarchy, `libfuse2` on Debian/Ubuntu,
+  `fuse fuse-libs` on Fedora, `libfuse2` on openSUSE. The exact command is
+  always shown before running it.
+- Show the detected system (distro + architecture) on install.
+- Also strip the `aarch64` architecture suffix from file names (Snapdragon /
+  ARM images).
+- Install icons into the `hicolor` theme and reference them by name, so they
+  display correctly on GNOME, KDE, XFCE and other icon-theme-aware desktops
+  (absolute-path icons are ignored by some of them).
+- Read `Categories` from the bundled `.desktop` for correct menu placement.
+- Refresh the menu and icon cache with the tools available on the system
+  (`update-desktop-database`, `gtk-update-icon-cache`, `kbuildsycoca5/6`).
+- New `install.sh` that detects an existing install, shows the changelog and
+  offers to update; `--update` shows the changelog too.
+
 ## Initial Release
 
 First public release of `ai-tool`, a small Bash utility to install, list and

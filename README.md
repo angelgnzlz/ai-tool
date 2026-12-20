@@ -9,8 +9,18 @@ desktop application menu.
 - Installs AppImages into `~/.local/bin` without `sudo`.
 - Copies the AppImage (the original file is preserved).
 - Checks runtime dependencies (FUSE and shared libraries) before installing.
+- Detects the running distribution from `/etc/os-release` and, when FUSE is
+  missing, offers to install the correct package with the distro's package
+  manager (`fuse2` on Arch/Omarchy, `libfuse2` on Debian/Ubuntu,
+  `fuse`/`fuse-libs` on Fedora).
 - Detects the application version from the AppImage metadata.
-- Extracts the original icon from the AppImage via `--appimage-extract`.
+- Extracts the original icon and installs it into the `hicolor` icon theme, so
+  it shows correctly in icon-theme-aware desktops (GNOME, KDE, XFCE, ...).
+- Auto-detects `Categories` from the bundled `.desktop` for correct menu
+  placement, with a fallback to `Utility`.
+- Refreshes the menu and icon cache after install/uninstall
+  (`update-desktop-database`, `gtk-update-icon-cache`, KDE's `kbuildsycoca`),
+  so the entry appears across popular desktop environments and window managers.
 - Auto-detects `StartupWMClass` from the `.desktop` file bundled inside the
   AppImage, with an optional third argument to override it.
 - Generates the `.desktop` entry in `~/.local/share/applications`.
@@ -25,7 +35,8 @@ desktop application menu.
 - `bash` >= 4.0
 - `coreutils`, `findutils`, `sed`, `grep`, `awk`
 - FUSE (`libfuse2` on Debian/Ubuntu, `fuse`/`fuse-libs` on Fedora,
-  `fuse2` on Arch) to run AppImages
+  `fuse2` on Arch) to run AppImages. When missing, `ai-tool` detects your
+  distribution and offers to install it with the right package manager.
 - `update-desktop-database` (optional, recommended; package `desktop-file-utils`)
 - `curl` and `sha256sum` (only required for `--update`)
 
@@ -34,8 +45,12 @@ desktop application menu.
 ```bash
 git clone https://github.com/angelgnzlz/ai-tool.git
 cd ai-tool
-install -Dm755 ai-tool ~/.local/bin/ai-tool
+./install.sh
 ```
+
+`install.sh` installs `ai-tool` into `~/.local/bin` (no `sudo`). If an older
+version is already installed, it shows the changelog and asks before updating.
+You can also install manually with `install -Dm755 ai-tool ~/.local/bin/ai-tool`.
 
 Make sure `~/.local/bin` is in your `$PATH`:
 
@@ -97,9 +112,10 @@ Removes the AppImage, its icon and its `.desktop` entry.
 ai-tool --update
 ```
 
-Checks the latest release on GitHub, compares it with the installed version,
-downloads the new script and its `SHA256SUMS` file, verifies the checksum and
-replaces the current script atomically. It requires `curl` and `sha256sum`.
+Checks the latest release on GitHub, shows its changelog, compares it with the
+installed version, downloads the new script and its `SHA256SUMS` file, verifies
+the checksum and replaces the current script atomically. It requires `curl` and
+`sha256sum`.
 
 The update is never silent: it asks for confirmation before replacing the
 script. If the checksum does not match, the update is aborted and the current
