@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.2.1
+
+- Fix a spurious `tmp_dir: unbound variable` error printed after a successful
+  `--update` (the cleanup trap outlived the function and fired a second time).
+
 ## v1.2.0
 
 - Add an "Install AppImage" entry to the Folio file manager's right-click menu

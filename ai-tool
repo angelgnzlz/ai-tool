@@ -6,7 +6,7 @@
 #
 # Author:      Angel <angel@zbk>
 # License:     MIT
-# Version:     1.2.0
+# Version:     1.2.1
 # Repository:  https://github.com/angelgnzlz/ai-tool
 #
 set -euo pipefail
@@ -15,7 +15,7 @@ set -euo pipefail
 # Constants
 # ---------------------------------------------------------------------------
 readonly SCRIPT_NAME="$(basename "${0}")"
-readonly SCRIPT_VERSION="1.2.0"
+readonly SCRIPT_VERSION="1.2.1"
 
 readonly APP_DIR="${HOME}/.local/bin"
 readonly ICON_DIR="${HOME}/.local/share/icons"
@@ -608,7 +608,6 @@ update_app() {
     # Show the changelog so the user can decide before downloading anything.
     local tmp_dir changelog_file
     tmp_dir=$(mktemp -d)
-    trap 'rm -rf "${tmp_dir}"' RETURN
     changelog_file="${tmp_dir}/CHANGELOG.md"
     if curl -fsSL "${GITHUB_RAW}/${latest_tag}/CHANGELOG.md" -o "${changelog_file}" 2>/dev/null; then
         echo "    Changelog:"
@@ -620,7 +619,7 @@ update_app() {
     read -r answer
     case "${answer}" in
         [yY]|[yY][eE][sS]) ;;
-        *) info "Update cancelled."; return 0 ;;
+        *) rm -rf "${tmp_dir}"; info "Update cancelled."; return 0 ;;
     esac
 
     local new_script="${tmp_dir}/ai-tool"
@@ -654,6 +653,7 @@ update_app() {
     mv -f "${target_dir}/.ai-tool.new" "${target}"
 
     ok "Updated to version ${latest_version}."
+    rm -rf "${tmp_dir}"
 }
 
 # ---------------------------------------------------------------------------
