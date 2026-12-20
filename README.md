@@ -21,6 +21,8 @@ desktop application menu.
 - Refreshes the menu and icon cache after install/uninstall
   (`update-desktop-database`, `gtk-update-icon-cache`, KDE's `kbuildsycoca`),
   so the entry appears across popular desktop environments and window managers.
+- Optional "Install AppImage" right-click entry in Folio (Omarchy's file
+  manager), added with `ai-tool --install-context-menu`.
 - Auto-detects `StartupWMClass` from the `.desktop` file bundled inside the
   AppImage, with an optional third argument to override it.
 - Generates the `.desktop` entry in `~/.local/share/applications`.

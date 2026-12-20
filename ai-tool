@@ -6,7 +6,7 @@
 #
 # Author:      Angel <angel@zbk>
 # License:     MIT
-# Version:     1.1.0
+# Version:     1.2.0
 # Repository:  https://github.com/angelgnzlz/ai-tool
 #
 set -euo pipefail
@@ -15,7 +15,7 @@ set -euo pipefail
 # Constants
 # ---------------------------------------------------------------------------
 readonly SCRIPT_NAME="$(basename "${0}")"
-readonly SCRIPT_VERSION="1.1.0"
+readonly SCRIPT_VERSION="1.2.0"
 
 readonly APP_DIR="${HOME}/.local/bin"
 readonly ICON_DIR="${HOME}/.local/share/icons"
@@ -60,14 +60,18 @@ show_help() {
 ${SCRIPT_NAME} v${SCRIPT_VERSION} - AppImage manager for the current user
 
 USAGE
-  ${SCRIPT_NAME} -i|--install <path.AppImage> [name] [wm_class]
+  ${SCRIPT_NAME} [-y|--yes] -i|--install <path.AppImage> [name] [wm_class]
   ${SCRIPT_NAME} -u|--uninstall <id_or_name>
   ${SCRIPT_NAME} -l|--list
   ${SCRIPT_NAME} -U|--update
+  ${SCRIPT_NAME} --install-context-menu
+  ${SCRIPT_NAME} --remove-context-menu
   ${SCRIPT_NAME} -h|--help
   ${SCRIPT_NAME} -V|--version
 
 OPTIONS
+  -y, --yes
+        Assume "yes" to every prompt (non-interactive). Only used with --install.
   -i, --install <path> [name] [wm_class]
         Install the given AppImage.
           <path>      Path to the .AppImage file (required).
@@ -85,6 +89,11 @@ OPTIONS
   -U, --update
         Check for a newer release on GitHub, show its changelog, verify its
         checksum and update the script in place. Requires curl and sha256sum.
+  --install-context-menu
+        Add an "Install AppImage" entry to the Folio file manager's right-click
+        menu (Omarchy). Reload Folio with F5 afterwards.
+  --remove-context-menu
+        Remove the Folio right-click menu entry added by this tool.
   -h, --help
         Show this help and exit.
   -V, --version
@@ -190,6 +199,10 @@ fuse_install_cmd() {
 # correct package. Returns 0 if FUSE was installed, 1 otherwise.
 ensure_fuse() {
     local install_cmd answer
+    if [ "${ASSUME_YES}" = 1 ]; then
+        warn "Could not extract the AppImage. FUSE may be missing; skipping install (--yes)."
+        return 1
+    fi
     install_cmd=$(fuse_install_cmd)
     if [ -z "${install_cmd}" ]; then
         warn "Could not extract the AppImage. FUSE is probably missing or not configured."
@@ -493,13 +506,17 @@ install_app() {
     # --- Dependency checks ---
     info "Checking AppImage runtime dependencies..."
     if ! check_appimage_dependencies "${appimage_path}"; then
-        printf "Do you want to continue anyway? [y/N] "
-        local continue_anyway
-        read -r continue_anyway
-        case "${continue_anyway}" in
-            [yY]|[yY][eE][sS]) ;;
-            *) info "Installation cancelled."; return 0 ;;
-        esac
+        if [ "${ASSUME_YES}" = 1 ]; then
+            warn "Continuing despite dependency issues (--yes)."
+        else
+            printf "Do you want to continue anyway? [y/N] "
+            local continue_anyway
+            read -r continue_anyway
+            case "${continue_anyway}" in
+                [yY]|[yY][eE][sS]) ;;
+                *) info "Installation cancelled."; return 0 ;;
+            esac
+        fi
     else
         ok "Runtime dependencies look OK."
     fi
@@ -640,11 +657,80 @@ update_app() {
 }
 
 # ---------------------------------------------------------------------------
+# Folio (Omarchy file manager) context menu integration
+# ---------------------------------------------------------------------------
+# Installs a Folio plugin that adds an "Install AppImage" entry to the
+# right-click menu of .AppImage files.
+install_context_menu() {
+    local plugin_dir="${XDG_DATA_HOME:-${HOME}/.local/share}/folio/plugins/ai-tool"
+    mkdir -p "${plugin_dir}"
+    chmod 755 "${plugin_dir}"
+
+    cat > "${plugin_dir}/manifest.json" <<'EOF'
+{
+  "folio": 1,
+  "actions": [
+    { "id": "install", "label": "Install AppImage", "types": ["application/vnd.appimage"],
+      "files": true, "command": ["./install"], "busy": "Installing %1…" }
+  ]
+}
+EOF
+    chmod 644 "${plugin_dir}/manifest.json"
+
+    cat > "${plugin_dir}/install" <<'EOF'
+#!/bin/sh
+# Installs each selected AppImage into the user's applications, quietly.
+AI="${HOME}/.local/bin/ai-tool"
+[ -x "${AI}" ] || AI="$(command -v ai-tool 2>/dev/null || true)"
+if [ -z "${AI}" ] || [ ! -x "${AI}" ]; then
+    printf '%s\n' '{"error": "ai-tool not found. Install it first."}'
+    exit 1
+fi
+installed=0
+failed=0
+for f in "$@"; do
+    if "${AI}" -y -i "${f}" >/dev/null 2>&1; then
+        installed=$((installed + 1))
+    else
+        failed=$((failed + 1))
+    fi
+done
+if [ "${failed}" -eq 0 ]; then
+    printf '{"notice": "Installed %s AppImage(s)."}\n' "${installed}"
+else
+    printf '{"error": "Installed %s, failed %s."}\n' "${installed}" "${failed}"
+    [ "${installed}" -eq 0 ] && exit 1
+fi
+EOF
+    chmod 755 "${plugin_dir}/install"
+
+    ok "Context menu entry installed. Reload Folio (press F5) to see it."
+}
+
+remove_context_menu() {
+    local plugin_dir="${XDG_DATA_HOME:-${HOME}/.local/share}/folio/plugins/ai-tool"
+    if [ -d "${plugin_dir}" ]; then
+        rm -rf "${plugin_dir}"
+        ok "Context menu entry removed."
+    else
+        info "No context menu entry was installed."
+    fi
+}
+
+# ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------
 main() {
     detect_distro
     check_dependencies
+
+    ASSUME_YES=0
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            -y|--yes) ASSUME_YES=1; shift ;;
+            *) break ;;
+        esac
+    done
 
     [ $# -ge 1 ] || { show_help; exit 1; }
 
@@ -662,6 +748,12 @@ main() {
             ;;
         -U|--update)
             update_app
+            ;;
+        --install-context-menu)
+            install_context_menu
+            ;;
+        --remove-context-menu)
+            remove_context_menu
             ;;
         -h|--help)
             show_help

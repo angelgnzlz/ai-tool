@@ -1,3 +1,10 @@
+## v1.2.0
+
+- Add an "Install AppImage" entry to the Folio file manager's right-click menu
+  (Omarchy) via `--install-context-menu` / `--remove-context-menu`.
+- New `-y|--yes` flag for non-interactive installs (used by the context menu).
+- `install.sh` asks whether to add the Folio context menu entry.
+
 ## v1.1.0
 
 Detects the running distribution and installs FUSE with the right package

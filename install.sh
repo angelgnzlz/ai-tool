@@ -54,3 +54,14 @@ case ":${PATH}:" in
     *":${DEST_DIR}:"*) ;;
     *) echo "warning: ${DEST_DIR} is not in your PATH. Add: export PATH=\"\$HOME/.local/bin:\$PATH\"" ;;
 esac
+
+# Omarchy's file manager (Folio) can add an "Install AppImage" right-click entry.
+if command -v folio >/dev/null 2>&1; then
+    echo
+    printf "Add an \"Install AppImage\" entry to Folio's right-click menu? [y/N] "
+    read -r answer
+    case "${answer}" in
+        [yY]|[yY][eE][sS]) "${DEST}" --install-context-menu ;;
+        *) echo "Skipped. You can add it later with: ai-tool --install-context-menu" ;;
+    esac
+fi
